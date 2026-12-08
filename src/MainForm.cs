@@ -16,13 +16,17 @@ namespace SpeccyCapture
         const string AppName = "Speccy Game Capture O-MATIC";
         const string WindowTitle = AppName + " v" + Program.Version;
         const int HotkeyId = 0x5150;
+        const int PauseHotkeyId = 0x5151;
         const int HintWidth = 170; // notes right of the settings wrap onto a second line beyond this
+        const int SettingRows = 9; // rows of drop-downs and boxes (the tick boxes come after)
 
         // Spectaculator already uses F1-F6, F9-F12, Pause and Insert, so these are kept clear of them.
         // (Fuse uses F7 and F8 for its tape controls; a warning is shown if those clash.)
         static readonly string[] HotkeyNames = { "F7", "F8", "Shift+F7", "Shift+F8", "Scroll Lock" };
         static readonly uint[] HotkeyKeys = { 0x76, 0x77, 0x76, 0x77, 0x91 };
         static readonly uint[] HotkeyMods = { 0, 0, Native.MOD_SHIFT, Native.MOD_SHIFT, 0 };
+        // The pause key can be any of the same keys, or none.
+        static readonly string[] PauseKeyNames = { "None", "F7", "F8", "Shift+F7", "Shift+F8", "Scroll Lock" };
 
         static readonly string[] SizeNames = { "1x  (native)", "2x", "3x", "4x" };
         static readonly string[] RateNames = { "50 fps  (every frame)", "25 fps", "16.7 fps", "12.5 fps", "10 fps" };
@@ -36,14 +40,14 @@ namespace SpeccyCapture
         int previewWidth = Speccy.Width, previewHeight = Speccy.Height;
         int frameVersion = -1;
         int savesInProgress;
-        bool hotkeyRegistered;
+        bool hotkeyRegistered, pauseHotkeyRegistered;
         bool trimming;
         string lastSavedPath;
 
         PreviewPanel preview;
-        Label statusDot, statusLabel, recordLabel, savedLabel, hotkeyWarning, sizeHint;
+        Label statusDot, statusLabel, recordLabel, savedLabel, hotkeyWarning, pauseWarning, sizeHint;
         Button launchButton, recordButton;
-        LinkLabel openLink, trimLink, folderLink, trimSavedLink, cancelLink;
+        LinkLabel openLink, trimLink, folderLink, trimSavedLink, pauseLink, cancelLink;
         ThinProgress saveProgress;
         ComboBox themeBox;
         bool recordLabelActive;
@@ -55,7 +59,7 @@ namespace SpeccyCapture
         Label emulatorHint;
         int[] previewPalette = Speccy.Palette;
         string lastEmulatorSeen = "";
-        ComboBox hotkeyBox, sizeBox, rateBox, borderBox;
+        ComboBox hotkeyBox, pauseKeyBox, sizeBox, rateBox, borderBox;
         CheckBox loopBox, soundBox, topBox, trimBox;
 
         public static Bitmap MakeIndexedBitmap(int width, int height, int[] palette)
@@ -137,19 +141,23 @@ namespace SpeccyCapture
             buttons.Controls.Add(recordButton, 1, 0);
             root.Controls.Add(buttons);
 
-            // Right-hand link: "Trim a saved GIF…" normally, "Cancel recording" while recording.
-            var recordRow = new TableLayoutPanel { ColumnCount = 3, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 12) }; // a line's space below
+            // Right-hand links: "Trim a saved GIF…" normally; "Pause" and "Cancel recording" while recording.
+            var recordRow = new TableLayoutPanel { ColumnCount = 4, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 12) }; // a line's space below
             recordRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            recordRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             recordRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             recordRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             recordLabel = new Label { Tag = "custom", AutoSize = true, Margin = new Padding(0, 8, 0, 0), Text = "Not recording" };
             trimSavedLink = new LinkLabel { Text = "Trim a saved GIF…", AutoSize = true, Margin = new Padding(8, 8, 0, 0) };
             trimSavedLink.LinkClicked += delegate { TrimSavedGif(null); };
-            cancelLink = new LinkLabel { Text = "Cancel recording", AutoSize = true, Visible = false, Margin = new Padding(8, 8, 0, 0) };
+            pauseLink = new LinkLabel { Text = "Pause", AutoSize = true, Visible = false, Margin = new Padding(8, 8, 0, 0) };
+            pauseLink.LinkClicked += delegate { TogglePause(); };
+            cancelLink = new LinkLabel { Text = "Cancel recording", AutoSize = true, Visible = false, Margin = new Padding(12, 8, 0, 0) };
             cancelLink.LinkClicked += delegate { CancelRecording(); };
             recordRow.Controls.Add(recordLabel, 0, 0);
             recordRow.Controls.Add(trimSavedLink, 1, 0);
-            recordRow.Controls.Add(cancelLink, 2, 0);
+            recordRow.Controls.Add(pauseLink, 2, 0);
+            recordRow.Controls.Add(cancelLink, 3, 0);
             root.Controls.Add(recordRow);
 
             saveProgress = new ThinProgress { Width = 512, Height = 6, Visible = false, Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 0) };
@@ -215,6 +223,11 @@ namespace SpeccyCapture
             hotkeyWarning = new Label { Tag = "warning", AutoSize = true, MaximumSize = new Size(HintWidth, 0), Margin = new Padding(6, 0, 0, 0) };
             AddRow(grid, 3, "Start/stop key:", hotkeyBox, hotkeyWarning);
 
+            pauseKeyBox = MakeCombo(PauseKeyNames);
+            pauseKeyBox.SelectedIndexChanged += delegate { settings.PauseHotkey = PauseHotkeyName; settings.Save(); RegisterHotkey(); UpdateRecordButton(); };
+            pauseWarning = new Label { Tag = "warning", AutoSize = true, MaximumSize = new Size(HintWidth, 0), Margin = new Padding(6, 0, 0, 0) };
+            AddRow(grid, 4, "Pause key:", pauseKeyBox, pauseWarning);
+
             borderBox = MakeCombo(BorderNames);
             borderBox.SelectedIndexChanged += delegate
             {
@@ -223,16 +236,16 @@ namespace SpeccyCapture
                 settings.Save();
                 UpdateSizeHint();
             };
-            AddRow(grid, 4, "Border:", borderBox, null);
+            AddRow(grid, 5, "Border:", borderBox, null);
 
             sizeBox = MakeCombo(SizeNames);
             sizeBox.SelectedIndexChanged += delegate { settings.Scale = sizeBox.SelectedIndex + 1; settings.Save(); UpdateSizeHint(); };
             sizeHint = new Label { Tag = "dim", AutoSize = true, MaximumSize = new Size(HintWidth, 0), Margin = new Padding(6, 0, 0, 0) };
-            AddRow(grid, 5, "GIF size:", sizeBox, sizeHint);
+            AddRow(grid, 6, "GIF size:", sizeBox, sizeHint);
 
             rateBox = MakeCombo(RateNames);
             rateBox.SelectedIndexChanged += delegate { settings.FrameStep = rateBox.SelectedIndex + 1; settings.Save(); };
-            AddRow(grid, 6, "Frame rate:", rateBox, null);
+            AddRow(grid, 7, "Frame rate:", rateBox, null);
 
             themeBox = MakeCombo(Theme.ModeNames);
             themeBox.SelectedIndexChanged += delegate
@@ -241,7 +254,7 @@ namespace SpeccyCapture
                 settings.Save();
                 Theme.SetMode(settings.Theme);
             };
-            AddRow(grid, 7, "Appearance:", themeBox, null);
+            AddRow(grid, 8, "Appearance:", themeBox, null);
 
             var checks = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 0) };
             loopBox = new ThemedCheckBox { Text = "Loop forever", AutoSize = true };
@@ -256,13 +269,13 @@ namespace SpeccyCapture
             checks.Controls.Add(loopBox);
             checks.Controls.Add(soundBox);
             checks.Controls.Add(topBox);
-            grid.Controls.Add(checks, 0, 8);
+            grid.Controls.Add(checks, 0, SettingRows);
             grid.SetColumnSpan(checks, 3);
 
             // Every settings row gets the same height (set properly in AlignSettingsRows), with
             // its controls centred in it, so the gaps between the boxes are all equal.
-            grid.RowCount = 9;
-            for (int i = 0; i < 8; i++) grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            grid.RowCount = SettingRows + 1;
+            for (int i = 0; i < SettingRows; i++) grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             settingsGrid = grid;
 
@@ -307,7 +320,7 @@ namespace SpeccyCapture
             saveFolderBox.Height = h;
             foreach (Button b in rowButtons) b.MinimumSize = new Size(0, h);
             int rowHeight = h + (int)Math.Round(h * 0.3);
-            for (int i = 0; i < 8; i++) settingsGrid.RowStyles[i].Height = rowHeight;
+            for (int i = 0; i < SettingRows; i++) settingsGrid.RowStyles[i].Height = rowHeight;
             settingsGrid.PerformLayout();
 
             // The grid centres drop-downs by a shorter height than they're drawn at, which leaves
@@ -330,6 +343,8 @@ namespace SpeccyCapture
             saveFolderBox.Text = settings.SaveFolder;
             int hk = Array.IndexOf(HotkeyNames, settings.Hotkey);
             hotkeyBox.SelectedIndex = hk >= 0 ? hk : 1;
+            int pk = Array.IndexOf(PauseKeyNames, settings.PauseHotkey);
+            pauseKeyBox.SelectedIndex = pk >= 0 ? pk : 0;
             borderBox.SelectedIndex = Math.Max(0, Array.IndexOf(Speccy.BorderSizes, settings.Border));
             sizeBox.SelectedIndex = Math.Max(0, Math.Min(SizeNames.Length - 1, settings.Scale - 1));
             rateBox.SelectedIndex = Math.Max(0, Math.Min(RateNames.Length - 1, settings.FrameStep - 1));
@@ -369,16 +384,21 @@ namespace SpeccyCapture
         // Fuse uses F7 and F8 for opening and playing tapes; a global hotkey takes those keys over.
         void UpdateHotkeyWarning()
         {
-            if (!hotkeyRegistered)
-            {
-                hotkeyWarning.Text = "In use by another program";
-                return;
-            }
-            string key = HotkeyName;
+            hotkeyWarning.Text = hotkeyRegistered ? FuseKeyWarning(HotkeyName) : "In use by another program";
+
+            string pause = PauseHotkeyName;
+            if (pause == "None") pauseWarning.Text = "";
+            else if (pause == HotkeyName) pauseWarning.Text = "Same as the start/stop key";
+            else if (!pauseHotkeyRegistered) pauseWarning.Text = "In use by another program";
+            else pauseWarning.Text = FuseKeyWarning(pause);
+        }
+
+        string FuseKeyWarning(string key)
+        {
             bool fuse = CurrentEmulator == Emulators.Fuse || settings.Emulator == Emulators.Fuse;
-            if (fuse && key == "F7") hotkeyWarning.Text = "Takes over Fuse's F7 (open tape)";
-            else if (fuse && key == "F8") hotkeyWarning.Text = "Takes over Fuse's F8 (play tape)";
-            else hotkeyWarning.Text = "";
+            if (fuse && key == "F7") return "Takes over Fuse's F7 (open tape)";
+            if (fuse && key == "F8") return "Takes over Fuse's F8 (play tape)";
+            return "";
         }
 
         string EmulatorPath(string emulator)
@@ -458,6 +478,7 @@ namespace SpeccyCapture
             settings.Save();
             uiTimer.Stop();
             if (hotkeyRegistered) Native.UnregisterHotKey(Handle, HotkeyId);
+            if (pauseHotkeyRegistered) Native.UnregisterHotKey(Handle, PauseHotkeyId);
             Theme.Changed -= OnThemeChanged;
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnWindowsSettingsChanged;
             engine.Stop();
@@ -471,21 +492,37 @@ namespace SpeccyCapture
                 ToggleRecording();
                 return;
             }
+            if (m.Msg == Native.WM_HOTKEY && m.WParam.ToInt32() == PauseHotkeyId)
+            {
+                TogglePause();
+                return;
+            }
             base.WndProc(ref m);
         }
 
+        // Registers the start/stop key and the pause key (unless it's "None" or the same key).
         void RegisterHotkey()
         {
             if (!IsHandleCreated) return;
             if (hotkeyRegistered) Native.UnregisterHotKey(Handle, HotkeyId);
+            if (pauseHotkeyRegistered) Native.UnregisterHotKey(Handle, PauseHotkeyId);
             int i = Math.Max(0, hotkeyBox.SelectedIndex);
             hotkeyRegistered = Native.RegisterHotKey(Handle, HotkeyId, HotkeyMods[i] | Native.MOD_NOREPEAT, HotkeyKeys[i]);
+            pauseHotkeyRegistered = false;
+            int p = Array.IndexOf(HotkeyNames, PauseHotkeyName);
+            if (p >= 0 && p != i)
+                pauseHotkeyRegistered = Native.RegisterHotKey(Handle, PauseHotkeyId, HotkeyMods[p] | Native.MOD_NOREPEAT, HotkeyKeys[p]);
             UpdateHotkeyWarning();
         }
 
         string HotkeyName
         {
             get { return HotkeyNames[Math.Max(0, hotkeyBox.SelectedIndex)]; }
+        }
+
+        string PauseHotkeyName
+        {
+            get { return PauseKeyNames[Math.Max(0, pauseKeyBox.SelectedIndex)]; }
         }
 
         // ---------------------------------------------------------------- recording
@@ -495,6 +532,18 @@ namespace SpeccyCapture
             if (trimming) { System.Media.SystemSounds.Beep.Play(); return; } // finish trimming first
             if (engine.IsRecording) StopAndSave();
             else StartRecording();
+        }
+
+        // Pause skips everything until Resume, so a long dull stretch never gets recorded.
+        void TogglePause()
+        {
+            if (!engine.IsRecording) return;
+            bool resuming = engine.IsPaused;
+            if (resuming) engine.ResumeRecording();
+            else engine.PauseRecording();
+            if (settings.Sounds) PauseBeep(resuming);
+            UpdateRecordButton();
+            RefreshUi();
         }
 
         void StartRecording()
@@ -524,12 +573,12 @@ namespace SpeccyCapture
                 return;
             }
 
-            long start = 0, end = rec.TotalFrames;
+            var keep = new List<long[]> { new[] { 0L, rec.TotalFrames } };
             bool replace;
             if (settings.TrimBeforeSaving)
             {
                 string title = engine.GameName.Length > 0 ? engine.GameName : "Spectrum";
-                if (!ShowTrim(rec, title, false, out start, out end, out replace))
+                if (!ShowTrim(rec, title, false, out keep, out replace))
                 {
                     savedLabel.Text = "Recording discarded.";
                     ShowSavedLinks(false);
@@ -547,7 +596,7 @@ namespace SpeccyCapture
                 ThemedDialog.Error(this, AppName, "Can't use the save folder: " + ex.Message);
                 return;
             }
-            StartSave(rec, start, end, path, settings.FrameStep, settings.Scale, settings.Loop, false);
+            StartSave(rec, keep, path, settings.FrameStep, settings.Scale, settings.Loop, false);
         }
 
         // Stops recording and throws the clip away, without saving or asking.
@@ -563,10 +612,10 @@ namespace SpeccyCapture
         }
 
         // Shows the trim window. Returns false if it was cancelled or the recording discarded.
-        bool ShowTrim(Recording rec, string title, bool savedGif, out long start, out long end, out bool replace)
+        // keep: the parts to save, each { start, end } in emulator frames.
+        bool ShowTrim(Recording rec, string title, bool savedGif, out List<long[]> keep, out bool replace)
         {
-            start = 0;
-            end = rec.TotalFrames;
+            keep = new List<long[]> { new[] { 0L, rec.TotalFrames } };
             replace = false;
             trimming = true;
             try
@@ -577,8 +626,7 @@ namespace SpeccyCapture
                     if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                     Activate();
                     if (trim.ShowDialog(this) != DialogResult.OK) return false;
-                    start = trim.TrimStart;
-                    end = trim.TrimEnd;
+                    keep = trim.KeptRanges;
                     replace = trim.ReplaceOriginal;
                     return true;
                 }
@@ -634,10 +682,10 @@ namespace SpeccyCapture
             }
             Cursor = Cursors.Default;
 
-            long start, end;
+            List<long[]> keep;
             bool replace;
-            if (!ShowTrim(rec, Path.GetFileName(path), true, out start, out end, out replace)) return;
-            if (replace && start == 0 && end == rec.TotalFrames)
+            if (!ShowTrim(rec, Path.GetFileName(path), true, out keep, out replace)) return;
+            if (replace && keep.Count == 1 && keep[0][0] == 0 && keep[0][1] == rec.TotalFrames)
             {
                 savedLabel.Text = "Nothing was cut, so " + Path.GetFileName(path) + " was left as it was.";
                 return;
@@ -645,14 +693,15 @@ namespace SpeccyCapture
 
             // Saved again at its own size, timing and loop setting. Frames already carry their
             // own lengths, so every emulator frame is kept (step 1) to reproduce the timing exactly.
-            StartSave(rec, start, end, replace ? path : MakeCopyPath(path), 1, scale, loop, replace);
+            StartSave(rec, keep, replace ? path : MakeCopyPath(path), 1, scale, loop, replace);
         }
 
         // Writes the GIF on a background thread. When replacing, the new GIF is written next to
         // the original first, and the original only goes to the Recycle Bin once that worked.
-        void StartSave(Recording rec, long start, long end, string path, int step, int scale, bool loop, bool replacing)
+        void StartSave(Recording rec, List<long[]> keep, string path, int step, int scale, bool loop, bool replacing)
         {
-            long totalFrames = end - start;
+            long totalFrames = 0;
+            foreach (long[] part in keep) totalFrames += part[1] - part[0];
             string written = replacing
                 ? Path.Combine(Path.GetDirectoryName(path), Path.GetFileNameWithoutExtension(path) + ".trimming.tmp")
                 : path;
@@ -667,7 +716,7 @@ namespace SpeccyCapture
                 Exception error = null;
                 try
                 {
-                    GifWriter.Save(written, rec, start, end, step, scale, loop, delegate (int done, int total)
+                    GifWriter.Save(written, rec, keep, step, scale, loop, delegate (int done, int total)
                     {
                         SafeInvoke(delegate { if (total > 0) saveProgress.Value = Math.Min(100, done * 100 / total); });
                     });
@@ -775,6 +824,20 @@ namespace SpeccyCapture
             });
         }
 
+        // Pause: one low note. Resume: the same note twice. Quieter-sounding than start/stop.
+        static void PauseBeep(bool resuming)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    Console.Beep(660, 90);
+                    if (resuming) { Thread.Sleep(40); Console.Beep(660, 90); }
+                }
+                catch { }
+            });
+        }
+
         // ---------------------------------------------------------------- UI refresh
 
         void RefreshUi()
@@ -820,19 +883,26 @@ namespace SpeccyCapture
             }
 
             bool recording = engine.IsRecording;
-            if (preview.Recording != recording) { preview.Recording = recording; preview.Invalidate(); }
+            bool paused = recording && engine.IsPaused;
+            if (preview.Recording != recording || preview.Paused != paused)
+            {
+                preview.Recording = recording;
+                preview.Paused = paused;
+                preview.Invalidate();
+            }
 
             if (recording)
             {
                 long frames = engine.RecordedFrames;
                 string time = FormatTime(frames * Speccy.FrameMs / 1000.0);
-                recordLabel.Text = string.Format("● Recording   {0}   ({1} frames, {2} so far)", time, frames, FormatBytes(engine.RecordedBytes));
+                recordLabel.Text = string.Format("{0}   {1}   ({2} frames, {3} so far)",
+                    paused ? "❚❚ Paused" : "● Recording", time, frames, FormatBytes(engine.RecordedBytes));
                 if (!recordLabelActive)
                 {
                     recordLabelActive = true;
                     recordLabel.ForeColor = Theme.Current.Recording;
                 }
-                Text = "● REC " + time + " – " + WindowTitle;
+                Text = (paused ? "❚❚ PAUSED " : "● REC ") + time + " – " + WindowTitle;
             }
             else
             {
@@ -884,12 +954,14 @@ namespace SpeccyCapture
             Size client = ClientSize; // contents with the preview at 2x: the default size
 
             // Smallest: the preview at 1x, and wide enough for the settings at their widest.
-            string hint = sizeHint.Text, warning = hotkeyWarning.Text;
+            string hint = sizeHint.Text, warning = hotkeyWarning.Text, pauseNote = pauseWarning.Text;
             sizeHint.Text = "GIF will be 1280 × 960  (Fuse's full border)";
             hotkeyWarning.Text = "Takes over Fuse's F8 (play tape)";
+            pauseWarning.Text = "Takes over Fuse's F8 (play tape)";
             int settingsWidth = settingsGrid.GetPreferredSize(Size.Empty).Width;
             sizeHint.Text = hint;
             hotkeyWarning.Text = warning;
+            pauseWarning.Text = pauseNote;
             int minWidth = Math.Max(settingsWidth, (int)Math.Round(previewWidth * dpi)) + rootPanel.Padding.Horizontal;
             int minHeight = client.Height - preview.Height + (int)Math.Round(previewHeight * dpi);
 
@@ -979,6 +1051,9 @@ namespace SpeccyCapture
             Theme t = Theme.Current;
             trimSavedLink.Visible = !engine.IsRecording;
             cancelLink.Visible = engine.IsRecording;
+            pauseLink.Visible = engine.IsRecording;
+            string pauseKey = pauseHotkeyRegistered ? "  (" + PauseHotkeyName + ")" : "";
+            pauseLink.Text = (engine.IsPaused ? "Resume" : "Pause") + pauseKey;
             if (engine.IsRecording)
             {
                 // Solid red while recording, in either theme.
@@ -1179,6 +1254,7 @@ namespace SpeccyCapture
         public bool HasFrame;
         public bool ShowImage;
         public bool Recording;
+        public bool Paused;
         public string Message;
 
         public PreviewPanel()
@@ -1215,11 +1291,23 @@ namespace SpeccyCapture
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 float s = g.DpiX / 96f;
-                var badge = new RectangleF(picture.X + 8 * s, picture.Y + 8 * s, 64 * s, 24 * s);
+                var badge = new RectangleF(picture.X + 8 * s, picture.Y + 8 * s, (Paused ? 88 : 64) * s, 24 * s);
                 using (var bg = new SolidBrush(Color.FromArgb(170, 0, 0, 0))) g.FillRectangle(bg, badge);
-                using (var red = new SolidBrush(Color.FromArgb(235, 40, 40))) g.FillEllipse(red, badge.X + 7 * s, badge.Y + 6 * s, 12 * s, 12 * s);
+                if (Paused)
+                {
+                    // Two bars, the usual pause sign.
+                    using (var amber = new SolidBrush(Color.FromArgb(255, 190, 40)))
+                    {
+                        g.FillRectangle(amber, badge.X + 8 * s, badge.Y + 6 * s, 4 * s, 12 * s);
+                        g.FillRectangle(amber, badge.X + 15 * s, badge.Y + 6 * s, 4 * s, 12 * s);
+                    }
+                }
+                else
+                {
+                    using (var red = new SolidBrush(Color.FromArgb(235, 40, 40))) g.FillEllipse(red, badge.X + 7 * s, badge.Y + 6 * s, 12 * s, 12 * s);
+                }
                 using (var font = new Font("Segoe UI", 9F, FontStyle.Bold))
-                    g.DrawString("REC", font, Brushes.White, badge.X + 24 * s, badge.Y + 3 * s);
+                    g.DrawString(Paused ? "PAUSED" : "REC", font, Brushes.White, badge.X + 24 * s, badge.Y + 3 * s);
             }
         }
 

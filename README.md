@@ -31,9 +31,20 @@ and unzip it into any folder. There's no installer.
    emulator has focus, so you don't need to switch windows. You'll hear a rising beep
    on start and a falling beep on stop. Changed your mind? **Cancel recording** (next to
    the recording time) stops and throws the clip away without asking.
-4. The **trim window** opens (see below). Choose the part to keep and click **Save GIF**.
+4. The **trim window** opens (see below). Choose what to keep and click **Save GIF**.
 5. The GIF is saved to the `GIFs` folder next to the app as `<game name>_<date>_<time>.gif`.
    Use **Open GIF** or **Show in folder** to find it.
+
+### Pausing a recording
+
+To skip a long, dull stretch of a game, press **Shift+F8** (the **Pause key**) or click
+**Pause** next to the recording time. Nothing is recorded until you press it again (or
+click **Resume**). The recording carries straight on from where you paused, so the dull
+part is never in it. Like F8, the key works while the emulator has focus.
+
+While paused, the preview shows **PAUSED**, the window title says so, and you hear one
+low beep (two when you resume). Each point where you resumed is marked with a dotted line
+on the trim timeline. Choose a different key, or **None**, under Settings.
 
 ### Spectaculator and Fuse
 
@@ -76,7 +87,7 @@ Everything stays in the app's own folder. Nothing goes in the registry or AppDat
 ### Trimming
 
 When you stop recording, the clip opens in the trim window so you can cut the dead
-bits off the start and end.
+bits off the start and end, and cut out dull parts in the middle.
 
 <p align="center">
   <img src="images/edit-dark.jpg" width="45%" alt="Trim window in dark mode">
@@ -86,24 +97,34 @@ bits off the start and end.
 
 - **Drag the blue handles** on the timeline to set the start and end. Grey parts are cut.
 - **Click anywhere on the timeline** to view that frame. The red marker is the playhead.
-- **Fine-tune with the arrow keys.** Click a handle (or press Tab) and it gets an outline.
-  ← and → then move that handle one frame at a time, and the preview shows the frame
-  at the cut. Press Esc to go back to moving the playhead.
-- **Play** loops the kept section, just as the finished GIF will.
+- **Cut out a part in the middle.** Go to its first frame and press **I** (or click
+  **Cut from here**), then go to its last frame and press **O** (**Cut to here**). The part
+  turns grey and hatched, and is left out of the GIF. Make as many cuts as you like; cuts
+  that overlap join into one.
+- **Undo a cut** by putting the playhead in it and pressing **Delete** (or **Restore cut**),
+  or by double-clicking it.
+- **Fine-tune with the arrow keys.** Click a handle or a cut's edge (or press Tab) and it
+  gets an outline. ← and → then move it one frame at a time. For the start and end handles
+  the preview shows the first and last frame kept. For a cut's edges it shows the kept frame
+  right next to the cut, so you can see the two frames that will join up. Press Esc to go
+  back to moving the playhead.
+- **Play** loops the kept parts and skips the cuts, just as the finished GIF will.
 
 | Key | Action |
 |---|---|
 | Space | Play / pause |
-| ← / → | Move the playhead, or the selected handle, one frame (hold Shift for one second) |
-| Tab | Switch between the playhead, the start handle and the end handle |
-| Esc | Back to moving the playhead |
+| ← / → | Move the playhead, or the selected handle or cut edge, one frame (hold Shift for one second) |
+| Tab | Switch between the playhead, the start and end handles, and the cut edges |
+| Esc | Back to moving the playhead (or cancel a cut you've started with I) |
 | [ / ] | Set the start / end at the playhead (and select that handle) |
+| I / O | Start a cut at the playhead / finish it at the playhead |
+| Delete | Restore the cut under the playhead (or the selected one) |
 | Home / End | Jump to the start / end |
 | Enter | Save GIF |
 
-**Keep everything** resets the handles. **Discard recording** throws the clip away
-after asking you to confirm. To skip this step and save straight away, untick
-**Trim before saving**.
+**Keep everything** resets the handles and removes all cuts. **Discard recording** throws
+the clip away after asking you to confirm. To skip this step and save straight away,
+untick **Trim before saving**.
 
 #### Trimming a GIF you've already saved
 
@@ -127,6 +148,7 @@ needs to know their Spectrum resolution and colours.
 | Emulator | Spectaculator or Fuse: the one **Launch a game…** opens games in. |
 | Emulator path | Where that emulator's .exe is. Each emulator remembers its own. |
 | Start/stop key | F8 by default. F7, Shift+F7, Shift+F8 or Scroll Lock are also offered. Spectaculator already uses F1–F6, F9–F12 and Pause. Fuse uses F7 and F8 for tapes, and a note appears if your key takes one over. |
+| Pause key | Shift+F8 by default, or None. Pauses and resumes a recording. It can't be the same key as Start/stop. |
 | Border | None (just the 256 × 192 screen), or 16 / 32 / 48 pixels of border on each side. Border colour changes, such as loading stripes and split borders, are reproduced line by line. Fuse's border is at most 32 px at the sides and 24 px above and below. |
 | GIF size | 1x = native. 2x/3x/4x scale up with sharp pixels, which is handy for sites that shrink small images. The final size is shown next to it. |
 | Frame rate | 50 fps keeps every frame. Lower rates make smaller files. |
@@ -186,7 +208,7 @@ build.cmd
 - `src/CaptureEngine.cs`: background capture thread, Spectrum screen and border rendering, recording
 - `src/GifWriter.cs`: animated GIF encoder (LZW, changed-area frames, transparency, trimming)
 - `src/GifReader.cs`: reads a saved GIF back in so it can be trimmed again
-- `src/TrimForm.cs`: the trim window and timeline
+- `src/TrimForm.cs`: the trim window and its timeline (trims and cuts)
 - `src/Theme.cs`: light/dark colour schemes, themed drop-downs, progress bar and prompts
 - `src/MainForm.cs`: the main window, preview and hotkey
 - `assets/app.ico`: the app's icon

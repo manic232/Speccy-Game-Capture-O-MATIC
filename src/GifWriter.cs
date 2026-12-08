@@ -17,25 +17,34 @@ namespace SpeccyCapture
         public static void Save(string path, Recording rec, long start, long end, int step, int scale, bool loop,
                                 Action<int, int> progress)
         {
+            Save(path, rec, new List<long[]> { new[] { start, end } }, step, scale, loop, progress);
+        }
+
+        // Saves the kept parts of the recording, each { start, end } in emulator frames, one
+        // after another: whatever lies between them (cut out in the trim window) is left out.
+        public static void Save(string path, Recording rec, IList<long[]> keep, int step, int scale, bool loop,
+                                Action<int, int> progress)
+        {
             if (step < 1) step = 1;
             if (scale < 1) scale = 1;
-            if (start < 0) start = 0;
-            if (end > rec.TotalFrames) end = rec.TotalFrames;
-            if (end <= start) end = Math.Min(rec.TotalFrames, start + 1);
-            IList<FrameRecord> frames = rec.Frames;
             int width = rec.Width, height = rec.Height;
 
             // Build the output timeline: which stored frame is showing at each step.
             var timeline = new List<int[]>(); // { frame index, duration in emulator frames }
-            for (long t = start; t < end; t += step)
+            foreach (long[] part in keep)
             {
-                int index = rec.IndexAt(t);
-                int duration = (int)Math.Min(step, end - t);
-                if (timeline.Count > 0 && timeline[timeline.Count - 1][0] == index)
-                    timeline[timeline.Count - 1][1] += duration;
-                else
-                    timeline.Add(new[] { index, duration });
+                long start = Math.Max(0, part[0]), end = Math.Min(rec.TotalFrames, part[1]);
+                for (long t = start; t < end; t += step)
+                {
+                    int index = rec.IndexAt(t);
+                    int duration = (int)Math.Min(step, end - t);
+                    if (timeline.Count > 0 && timeline[timeline.Count - 1][0] == index)
+                        timeline[timeline.Count - 1][1] += duration;
+                    else
+                        timeline.Add(new[] { index, duration });
+                }
             }
+            if (timeline.Count == 0) timeline.Add(new[] { 0, 1 }); // nothing kept: a single frame
 
             string temp = path + ".part";
             using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))

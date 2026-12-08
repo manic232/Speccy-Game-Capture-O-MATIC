@@ -16,6 +16,7 @@ namespace SpeccyCapture
         public string SaveFolder = "";
         public string LastGameFolder = "";
         public string Hotkey = "F8";
+        public string PauseHotkey = "Shift+F8"; // "None" = no pause key
         public int Scale = 1;
         public int FrameStep = 1;
         public bool Loop = true;
@@ -107,6 +108,7 @@ namespace SpeccyCapture
             if (values.TryGetValue("SaveFolder", out v)) SaveFolder = FromStored(v);
             if (values.TryGetValue("LastGameFolder", out v)) LastGameFolder = FromStored(v);
             if (values.TryGetValue("Hotkey", out v)) Hotkey = v;
+            if (values.TryGetValue("PauseHotkey", out v)) PauseHotkey = v;
             if (values.TryGetValue("Scale", out v) && int.TryParse(v, out n)) Scale = Math.Max(1, Math.Min(4, n));
             if (values.TryGetValue("FrameStep", out v) && int.TryParse(v, out n)) FrameStep = Math.Max(1, Math.Min(5, n));
             if (values.TryGetValue("Loop", out v)) Loop = v == "1";
@@ -141,6 +143,7 @@ namespace SpeccyCapture
                 "SaveFolder=" + ToStored(SaveFolder),
                 "LastGameFolder=" + ToStored(LastGameFolder),
                 "Hotkey=" + Hotkey,
+                "PauseHotkey=" + PauseHotkey,
                 "Scale=" + Scale,
                 "FrameStep=" + FrameStep,
                 "Loop=" + (Loop ? "1" : "0"),

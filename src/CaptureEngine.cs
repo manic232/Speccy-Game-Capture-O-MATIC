@@ -28,10 +28,18 @@ namespace SpeccyCapture
         public readonly int Width, Height;
         public readonly int[] Palette; // RGB for indices 0-15, from the emulator it was recorded in
         public readonly long TotalFrames;
+        // Where recording was paused and resumed: the frame time each resumed part starts at.
+        public readonly IList<long> Joins;
         readonly long[] starts;
 
         public Recording(List<FrameRecord> frames, int width, int height, int[] palette)
+            : this(frames, width, height, palette, null)
         {
+        }
+
+        public Recording(List<FrameRecord> frames, int width, int height, int[] palette, IList<long> joins)
+        {
+            Joins = joins ?? new long[0];
             Frames = frames;
             Width = width;
             Height = height;
@@ -186,6 +194,9 @@ namespace SpeccyCapture
         volatile int borderSize;
 
         bool recording;
+        bool paused;        // recording, but frames are being skipped
+        bool resumeJoin;    // the next frame is the first after a pause
+        List<long> recJoins;
         int recBorder, recWidth, recHeight;
         int[] recPalette;
         List<FrameRecord> recFrames;
@@ -213,6 +224,24 @@ namespace SpeccyCapture
         }
 
         public bool IsRecording { get { lock (recordLock) return recording; } }
+
+        public bool IsPaused { get { lock (recordLock) return recording && paused; } }
+
+        // While paused nothing is stored, so the paused stretch simply isn't in the recording.
+        public void PauseRecording()
+        {
+            lock (recordLock) if (recording) paused = true;
+        }
+
+        public void ResumeRecording()
+        {
+            lock (recordLock)
+            {
+                if (!recording || !paused) return;
+                paused = false;
+                resumeJoin = true;
+            }
+        }
 
         public long RecordedFrames { get { lock (recordLock) return recTotalFrames; } }
 
@@ -262,6 +291,9 @@ namespace SpeccyCapture
                 recCurrentFrames = 0;
                 recTotalFrames = 0;
                 recCompressedBytes = 0;
+                recJoins = new List<long>();
+                paused = false;
+                resumeJoin = false;
                 recording = true;
             }
         }
@@ -271,6 +303,7 @@ namespace SpeccyCapture
             lock (recordLock)
             {
                 recording = false;
+                paused = false;
                 List<FrameRecord> frames = recFrames ?? new List<FrameRecord>();
                 if (recCurrent != null)
                 {
@@ -280,7 +313,7 @@ namespace SpeccyCapture
                     recCurrent = null;
                 }
                 recFrames = null;
-                return new Recording(frames, recWidth, recHeight, recPalette);
+                return new Recording(frames, recWidth, recHeight, recPalette, recJoins);
             }
         }
 
@@ -421,7 +454,7 @@ namespace SpeccyCapture
 
                     lock (recordLock)
                     {
-                        if (recording) AddRecordedFrame(image, width, height, source.Palette, elapsed);
+                        if (recording && !paused) AddRecordedFrame(image, width, height, source.Palette, elapsed);
                     }
                 }
 
@@ -467,6 +500,8 @@ namespace SpeccyCapture
             }
 
             int pixels = recWidth * recHeight;
+            bool join = resumeJoin;
+            resumeJoin = false;
             if (recCurrent == null)
             {
                 recCurrent = new byte[pixels];
@@ -475,8 +510,12 @@ namespace SpeccyCapture
                 return;
             }
 
+            // The first frame after a pause follows straight on: the frame before the pause
+            // is shown for one frame, not for the whole time spent paused.
+            if (join) elapsed = 1;
             recCurrentFrames += elapsed;
             recTotalFrames += elapsed;
+            if (join) recJoins.Add(recTotalFrames);
             if (!Speccy.Same(image, recCurrent, pixels))
             {
                 byte[] packed = Speccy.Compress(recCurrent, pixels);

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -8,8 +9,9 @@ using System.Windows.Forms;
 
 namespace SpeccyCapture
 {
-    // Pick the part of a clip to keep. Shown after recording stops (save or discard), or for
-    // a GIF that was already saved (save a trimmed copy, replace the original, or cancel).
+    // Pick the parts of a clip to keep: trim the start and end, and cut sections out of the
+    // middle. Shown after recording stops (save or discard), or for a GIF that was already
+    // saved (save a trimmed copy, replace the original, or cancel).
     sealed class TrimForm : Form
     {
         readonly Recording rec;
@@ -18,15 +20,16 @@ namespace SpeccyCapture
         readonly PreviewPanel view;
         readonly TrimBar bar;
         readonly Label timesLabel;
-        readonly Button playButton;
+        readonly Button playButton, restoreButton;
+        readonly List<Button> saveButtons = new List<Button>();
         readonly Timer playTimer = new Timer();
         readonly Stopwatch playClock = new Stopwatch();
-        long playFrom;
+        long playFrom; // playback start, in kept time (cut parts don't count)
         int shownIndex = -1;
         bool discardConfirmed;
 
-        public long TrimStart { get { return bar.Start; } }
-        public long TrimEnd { get { return bar.End; } }
+        // The parts to save, each { start, end } in emulator frames, in order.
+        public List<long[]> KeptRanges { get { return bar.KeptRanges(); } }
 
         // For a saved GIF: true = replace the original file, false = save a trimmed copy.
         public bool ReplaceOriginal { get; private set; }
@@ -55,27 +58,29 @@ namespace SpeccyCapture
             root.Controls.Add(new Label
             {
                 AutoSize = true,
-                MaximumSize = new Size(rec.Width * 2, 0),
+                MaximumSize = new Size(Math.Max(rec.Width * 2, 560), 0),
                 Margin = new Padding(0, 0, 0, 8),
-                Text = "Drag the handles to choose what to keep. Click the bar to look at any frame.\n" +
-                       "To fine-tune, click a handle (or press Tab) and use ← → to move it one frame (Shift: 1 second).\n" +
-                       "Space play/pause · [ ] set start/end at the playhead · Home/End jump to start/end",
+                Text = "Drag the blue handles to set the start and end. Click the bar to look at any frame.\n" +
+                       "To cut out a part in the middle, press I at its first frame and O at its last.\n" +
+                       "To fine-tune, click a handle or cut edge (or press Tab) and use ← → (Shift: 1 second).\n" +
+                       "Space play/pause · [ ] set start/end at the playhead · Delete restore a cut",
             });
 
-            view = new PreviewPanel { Size = new Size(rec.Width * 2, rec.Height * 2), Image = frameBitmap, HasFrame = true, ShowImage = true, Margin = new Padding(0, 0, 0, 8) };
+            view = new PreviewPanel { Size = new Size(rec.Width * 2, rec.Height * 2), Image = frameBitmap, HasFrame = true, ShowImage = true, Margin = new Padding(0, 0, 0, 8), Anchor = AnchorStyles.Top };
             root.Controls.Add(view);
 
-            bar = new TrimBar { Width = rec.Width * 2, Height = 46, Margin = new Padding(0) };
+            bar = new TrimBar { Width = Math.Max(rec.Width * 2, 560), Height = 46, Margin = new Padding(0) };
             bar.SetTotal(rec.TotalFrames);
+            bar.SetJoins(rec.Joins);
             bar.Changed += delegate { StopPlaying(); ShowFrame(); UpdateTimes(); };
             root.Controls.Add(bar);
 
-            // Two lines: the times, then what the arrow keys move. Kept to the preview's width so
-            // the window doesn't change size as the text changes.
-            timesLabel = new Label { AutoSize = true, MaximumSize = new Size(rec.Width * 2, 0), Margin = new Padding(0, 6, 0, 6) };
+            // Two lines: the times, then what the arrow keys move. Fixed size, so the window
+            // doesn't change size as the text changes.
+            timesLabel = new Label { AutoSize = false, Size = new Size(bar.Width, 36), Margin = new Padding(0, 6, 0, 6) };
             root.Controls.Add(timesLabel);
 
-            var controls = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 10) };
+            var controls = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 6) };
             playButton = MakeButton("▶  Play", delegate { TogglePlay(); });
             playButton.Width = 90;
             controls.Controls.Add(playButton);
@@ -83,9 +88,22 @@ namespace SpeccyCapture
             controls.Controls.Add(MakeButton("Set end  ]", delegate { SetEndHere(); }));
             controls.Controls.Add(MakeButton("Keep everything", delegate
             {
-                bar.Start = 0; bar.End = rec.TotalFrames; bar.Selected = TrimPart.Playhead; ShowFrame(); UpdateTimes();
+                StopPlaying();
+                bar.ClearCuts();
+                bar.Start = 0;
+                bar.End = rec.TotalFrames;
+                bar.Select(TrimPart.Playhead, 0);
+                ShowFrame();
+                UpdateTimes();
             }));
             root.Controls.Add(controls);
+
+            var cutControls = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 10) };
+            cutControls.Controls.Add(MakeButton("Cut from here  I", delegate { MarkCutStart(); }));
+            cutControls.Controls.Add(MakeButton("Cut to here  O", delegate { MarkCutEnd(); }));
+            restoreButton = MakeButton("Restore cut  Del", delegate { RestoreCut(); });
+            cutControls.Controls.Add(restoreButton);
+            root.Controls.Add(cutControls);
 
             var bottom = new TableLayoutPanel { ColumnCount = 4, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0) };
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -105,6 +123,7 @@ namespace SpeccyCapture
                 bottom.Controls.Add(cancel, 1, 0);
                 bottom.Controls.Add(copy, 2, 0);
                 bottom.Controls.Add(save, 3, 0);
+                saveButtons.Add(copy);
                 CancelButton = cancel;
             }
             else
@@ -116,6 +135,7 @@ namespace SpeccyCapture
                 bottom.Controls.Add(discard, 2, 0);
                 bottom.Controls.Add(save, 3, 0);
             }
+            saveButtons.Add(save);
             root.Controls.Add(bottom);
 
             Controls.Add(root);
@@ -140,7 +160,7 @@ namespace SpeccyCapture
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            // Recording is usually stopped from inside Spectaculator, so pull focus over here
+            // Recording is usually stopped from inside the emulator, so pull focus over here
             // so the trim keys work straight away.
             Activate();
             bar.Focus();
@@ -162,6 +182,7 @@ namespace SpeccyCapture
 
         void Finish(bool replace)
         {
+            if (bar.KeptLength == 0) return;
             StopPlaying();
             ReplaceOriginal = replace;
             DialogResult = DialogResult.OK;
@@ -170,16 +191,46 @@ namespace SpeccyCapture
 
         void SetStartHere()
         {
+            StopPlaying();
             bar.Start = bar.Position;
-            bar.Selected = TrimPart.Start;
+            bar.Select(TrimPart.Start, 0);
             ShowFrame();
             UpdateTimes();
         }
 
         void SetEndHere()
         {
+            StopPlaying();
             bar.End = bar.Position + 1;
-            bar.Selected = TrimPart.End;
+            bar.Select(TrimPart.End, 0);
+            ShowFrame();
+            UpdateTimes();
+        }
+
+        void MarkCutStart()
+        {
+            StopPlaying();
+            bar.MarkCutStart();
+            UpdateTimes();
+        }
+
+        void MarkCutEnd()
+        {
+            StopPlaying();
+            if (!bar.HasMark)
+            {
+                System.Media.SystemSounds.Beep.Play(); // press I first
+                return;
+            }
+            bar.MarkCutEnd();
+            ShowFrame();
+            UpdateTimes();
+        }
+
+        void RestoreCut()
+        {
+            StopPlaying();
+            if (!bar.RestoreSelectedCut()) System.Media.SystemSounds.Beep.Play();
             ShowFrame();
             UpdateTimes();
         }
@@ -219,21 +270,29 @@ namespace SpeccyCapture
                 case Keys.Right: Step(1); return true;
                 case Keys.Shift | Keys.Left: Step(-second); return true;
                 case Keys.Shift | Keys.Right: Step(second); return true;
-                case Keys.Tab: Select((TrimPart)(((int)bar.Selected + 1) % 3)); return true;
-                case Keys.Shift | Keys.Tab: Select((TrimPart)(((int)bar.Selected + 2) % 3)); return true;
+                case Keys.Tab: StopPlaying(); bar.SelectNext(1); ShowFrame(); UpdateTimes(); return true;
+                case Keys.Shift | Keys.Tab: StopPlaying(); bar.SelectNext(-1); ShowFrame(); UpdateTimes(); return true;
                 case Keys.Escape:
+                    if (bar.HasMark) { bar.CancelMark(); UpdateTimes(); return true; }
                     if (bar.Selected == TrimPart.Playhead) break; // closes, for a saved GIF
-                    Select(TrimPart.Playhead);
+                    StopPlaying();
+                    bar.Select(TrimPart.Playhead, 0);
+                    ShowFrame();
+                    UpdateTimes();
                     return true;
                 case Keys.Home: StopPlaying(); bar.Selected = TrimPart.Playhead; bar.Position = bar.Start; ShowFrame(); UpdateTimes(); return true;
                 case Keys.End: StopPlaying(); bar.Selected = TrimPart.Playhead; bar.Position = bar.End - 1; ShowFrame(); UpdateTimes(); return true;
                 case Keys.OemOpenBrackets: SetStartHere(); return true;
                 case Keys.OemCloseBrackets: SetEndHere(); return true;
+                case Keys.I: MarkCutStart(); return true;
+                case Keys.O: MarkCutEnd(); return true;
+                case Keys.Delete:
+                case Keys.Back: RestoreCut(); return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        // Moves the playhead or the selected handle.
+        // Moves the playhead, or the selected handle or cut edge.
         void Step(long frames)
         {
             StopPlaying();
@@ -242,22 +301,14 @@ namespace SpeccyCapture
             UpdateTimes();
         }
 
-        // Chooses what the arrow keys move. Picking a handle puts the playhead on the frame at that cut.
-        void Select(TrimPart part)
-        {
-            StopPlaying();
-            bar.Selected = part;
-            if (part == TrimPart.Start) bar.Position = bar.Start;
-            else if (part == TrimPart.End) bar.Position = bar.End - 1;
-            ShowFrame();
-            UpdateTimes();
-        }
-
+        // Playback runs in "kept time", skipping the cut parts, just as the GIF will.
         void TogglePlay()
         {
             if (playTimer.Enabled) { StopPlaying(); return; }
-            if (bar.Position < bar.Start || bar.Position >= bar.End - 1) bar.Position = bar.Start;
-            playFrom = bar.Position;
+            long kept = bar.KeptLength;
+            if (kept == 0) return;
+            playFrom = bar.KeptOffset(bar.Position);
+            if (playFrom >= kept - 1) playFrom = 0;
             playClock.Restart();
             playTimer.Start();
             playButton.Text = "❚❚  Pause";
@@ -272,15 +323,17 @@ namespace SpeccyCapture
 
         void PlayTick()
         {
-            long pos = playFrom + (long)(playClock.Elapsed.TotalMilliseconds / Speccy.FrameMs);
-            if (pos >= bar.End)
+            long kept = bar.KeptLength;
+            if (kept == 0) { StopPlaying(); return; }
+            long offset = playFrom + (long)(playClock.Elapsed.TotalMilliseconds / Speccy.FrameMs);
+            if (offset >= kept)
             {
-                // Loop the kept section, like the finished GIF will.
-                playFrom = bar.Start;
+                // Loop the kept parts, like the finished GIF will.
+                playFrom = 0;
                 playClock.Restart();
-                pos = bar.Start;
+                offset = 0;
             }
-            bar.Position = pos;
+            bar.Position = bar.PositionAtKeptOffset(offset);
             ShowFrame();
             UpdateTimes();
         }
@@ -300,12 +353,26 @@ namespace SpeccyCapture
 
         void UpdateTimes()
         {
-            long length = bar.End - bar.Start;
-            string moves = bar.Selected == TrimPart.Start ? "the start handle   (Esc: back to the playhead)"
-                         : bar.Selected == TrimPart.End ? "the end handle   (Esc: back to the playhead)"
-                         : "the playhead";
-            timesLabel.Text = string.Format("Start {0}    End {1}    Keeping {2:F2} s of {3:F2} s    ·    Playhead {4}\n← → move {5}",
-                Time(bar.Start), Time(bar.End), length / 50.0, rec.TotalFrames / 50.0, Time(bar.Position), moves);
+            long kept = bar.KeptLength;
+            int cuts = bar.CutCount;
+            string cutText = cuts == 0 ? "" : cuts == 1 ? ", 1 cut" : ", " + cuts + " cuts";
+
+            string second;
+            int n = bar.SelectedCut + 1;
+            if (bar.HasMark)
+                second = "Cut starts at " + Time(bar.Mark) + ". Go to its last frame and press O   (Esc cancels)";
+            else if (bar.Selected == TrimPart.Start) second = "← → move the start handle   (Esc: back to the playhead)";
+            else if (bar.Selected == TrimPart.End) second = "← → move the end handle   (Esc: back to the playhead)";
+            else if (bar.Selected == TrimPart.CutStart) second = "← → move the start of cut " + n + "   (showing the last frame kept before it)";
+            else if (bar.Selected == TrimPart.CutEnd) second = "← → move the end of cut " + n + "   (showing the first frame kept after it)";
+            else if (bar.CutAt(bar.Position) >= 0) second = "← → move the playhead   (this frame is cut out: Delete restores the cut)";
+            else second = "← → move the playhead";
+
+            timesLabel.Text = string.Format("Start {0}   End {1}   Keeping {2:F2} s of {3:F2} s{4}   ·   Playhead {5}\n{6}",
+                Time(bar.Start), Time(bar.End), kept / 50.0, rec.TotalFrames / 50.0, cutText, Time(bar.Position), second);
+
+            restoreButton.Enabled = bar.Selected == TrimPart.CutStart || bar.Selected == TrimPart.CutEnd || bar.CutAt(bar.Position) >= 0;
+            foreach (Button b in saveButtons) b.Enabled = kept > 0;
         }
 
         static string Time(long frames)
@@ -316,37 +383,28 @@ namespace SpeccyCapture
         }
     }
 
-    // Which part of the timeline the arrow keys move.
-    enum TrimPart { Playhead, Start, End }
+    // Which part of the timeline the arrow keys move. CutStart/CutEnd go with TrimBar.SelectedCut.
+    enum TrimPart { Playhead, Start, End, CutStart, CutEnd }
 
-    // Timeline with a start handle, an end handle and a playhead, all in emulator frames.
-    // The kept range is [Start, End).
+    // Timeline in emulator frames: a start handle, an end handle, a playhead, and any number
+    // of cuts (parts removed from the middle), each with two draggable edges.
+    // What's kept is [Start, End) minus the cuts.
     sealed class TrimBar : Control
     {
-        enum DragMode { None, Start, End, Playhead }
+        enum DragMode { None, Start, End, Playhead, CutStart, CutEnd }
 
         long total = 1, start, end = 1, position;
+        readonly List<long[]> cuts = new List<long[]>(); // { first cut frame, first frame after }, in order, not overlapping
+        long mark = -1;                                   // first frame of a cut being marked, or -1
+        IList<long> joins = new long[0];                  // where a paused recording was resumed
         DragMode drag;
+        int dragCut;
         float grabOffset; // pixels between the mouse and the handle being dragged
         TrimPart selected = TrimPart.Playhead;
+        int selectedCut;
         float dpi = 1f;
 
         public event EventHandler Changed;
-
-        public TrimPart Selected
-        {
-            get { return selected; }
-            set { selected = value; Invalidate(); }
-        }
-
-        // Moves whichever part is selected. Moving a handle also moves the playhead onto
-        // the frame at the cut, so the preview shows exactly where the clip will start or end.
-        public void Nudge(long frames)
-        {
-            if (selected == TrimPart.Start) Start = start + frames;
-            else if (selected == TrimPart.End) End = end + frames;
-            else Position = position + frames;
-        }
 
         public TrimBar()
         {
@@ -354,7 +412,7 @@ namespace SpeccyCapture
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         }
 
-        public bool Dragging { get { return drag != DragMode.None; } }
+        // ------------------------------------------------------------ state
 
         public void SetTotal(long frames)
         {
@@ -362,6 +420,14 @@ namespace SpeccyCapture
             start = 0;
             end = total;
             position = 0;
+            cuts.Clear();
+            mark = -1;
+            Invalidate();
+        }
+
+        public void SetJoins(IList<long> at)
+        {
+            joins = at ?? new long[0];
             Invalidate();
         }
 
@@ -383,10 +449,209 @@ namespace SpeccyCapture
             set { position = Clamp(value, 0, total - 1); Invalidate(); }
         }
 
+        public TrimPart Selected
+        {
+            get { return selected; }
+            set { selected = value; Invalidate(); }
+        }
+
+        public int SelectedCut { get { return selected == TrimPart.CutStart || selected == TrimPart.CutEnd ? selectedCut : -1; } }
+
+        public int CutCount { get { return cuts.Count; } }
+
+        public bool HasMark { get { return mark >= 0; } }
+
+        public long Mark { get { return mark; } }
+
         static long Clamp(long v, long lo, long hi)
         {
             return v < lo ? lo : v > hi ? hi : v;
         }
+
+        // Chooses what the arrow keys move, and puts the playhead on the frame that shows it best:
+        // the first/last kept frame for the start/end handles, and for a cut edge the kept frame
+        // right next to the cut, so you see the two frames that will end up side by side.
+        public void Select(TrimPart part, int cut)
+        {
+            if ((part == TrimPart.CutStart || part == TrimPart.CutEnd) && (cut < 0 || cut >= cuts.Count)) part = TrimPart.Playhead;
+            selected = part;
+            selectedCut = cut;
+            if (part == TrimPart.Start) position = start;
+            else if (part == TrimPart.End) position = end - 1;
+            else if (part == TrimPart.CutStart) position = Math.Max(0, cuts[cut][0] - 1);
+            else if (part == TrimPart.CutEnd) position = Math.Min(total - 1, cuts[cut][1]);
+            Invalidate();
+        }
+
+        // Tab order: playhead, start handle, each cut's two edges in time order, end handle.
+        public void SelectNext(int direction)
+        {
+            var order = new List<KeyValuePair<TrimPart, int>> { new KeyValuePair<TrimPart, int>(TrimPart.Playhead, 0), new KeyValuePair<TrimPart, int>(TrimPart.Start, 0) };
+            for (int i = 0; i < cuts.Count; i++)
+            {
+                order.Add(new KeyValuePair<TrimPart, int>(TrimPart.CutStart, i));
+                order.Add(new KeyValuePair<TrimPart, int>(TrimPart.CutEnd, i));
+            }
+            order.Add(new KeyValuePair<TrimPart, int>(TrimPart.End, 0));
+            int now = 0;
+            for (int i = 0; i < order.Count; i++)
+            {
+                bool isCut = order[i].Key == TrimPart.CutStart || order[i].Key == TrimPart.CutEnd;
+                if (order[i].Key == selected && (!isCut || order[i].Value == selectedCut)) { now = i; break; }
+            }
+            var next = order[(now + direction + order.Count) % order.Count];
+            Select(next.Key, next.Value);
+        }
+
+        // Moves whichever part is selected by this many frames.
+        public void Nudge(long frames)
+        {
+            if (selected == TrimPart.Start) Start = start + frames;
+            else if (selected == TrimPart.End) End = end + frames;
+            else if (selected == TrimPart.CutStart) SetCutStart(selectedCut, cuts[selectedCut][0] + frames);
+            else if (selected == TrimPart.CutEnd) SetCutEnd(selectedCut, cuts[selectedCut][1] + frames);
+            else Position = position + frames;
+        }
+
+        // A cut's edges stay inside the gap between its neighbours and never cross each other.
+        void SetCutStart(int i, long value)
+        {
+            long lo = i > 0 ? cuts[i - 1][1] : 0;
+            cuts[i][0] = Clamp(value, lo, cuts[i][1] - 1);
+            position = Math.Max(0, cuts[i][0] - 1);
+            Invalidate();
+        }
+
+        void SetCutEnd(int i, long value)
+        {
+            long hi = i < cuts.Count - 1 ? cuts[i + 1][0] : total;
+            cuts[i][1] = Clamp(value, cuts[i][0] + 1, hi);
+            position = Math.Min(total - 1, cuts[i][1]);
+            Invalidate();
+        }
+
+        // ------------------------------------------------------------ cuts
+
+        public void MarkCutStart()
+        {
+            mark = position;
+            Invalidate();
+        }
+
+        public void CancelMark()
+        {
+            mark = -1;
+            Invalidate();
+        }
+
+        // Cuts from the marked frame to the playhead, both included (either way round), merging
+        // with any cut it touches, and selects the new cut's end edge for fine-tuning.
+        public void MarkCutEnd()
+        {
+            if (mark < 0) return;
+            long a = Math.Min(mark, position), b = Math.Max(mark, position) + 1;
+            mark = -1;
+            int i = AddCut(a, b);
+            Select(TrimPart.CutEnd, i);
+        }
+
+        int AddCut(long a, long b)
+        {
+            // Absorb every cut that overlaps or touches [a, b).
+            for (int i = cuts.Count - 1; i >= 0; i--)
+            {
+                if (cuts[i][1] >= a && cuts[i][0] <= b)
+                {
+                    a = Math.Min(a, cuts[i][0]);
+                    b = Math.Max(b, cuts[i][1]);
+                    cuts.RemoveAt(i);
+                }
+            }
+            int at = 0;
+            while (at < cuts.Count && cuts[at][0] < a) at++;
+            cuts.Insert(at, new[] { a, b });
+            Invalidate();
+            return at;
+        }
+
+        // The cut containing frame t, or -1.
+        public int CutAt(long t)
+        {
+            for (int i = 0; i < cuts.Count; i++) if (t >= cuts[i][0] && t < cuts[i][1]) return i;
+            return -1;
+        }
+
+        // Restores the selected cut, or else the one under the playhead. False if there's none.
+        public bool RestoreSelectedCut()
+        {
+            int i = SelectedCut >= 0 ? SelectedCut : CutAt(position);
+            if (i < 0) return false;
+            cuts.RemoveAt(i);
+            selected = TrimPart.Playhead;
+            Invalidate();
+            return true;
+        }
+
+        public void ClearCuts()
+        {
+            cuts.Clear();
+            mark = -1;
+            if (selected == TrimPart.CutStart || selected == TrimPart.CutEnd) selected = TrimPart.Playhead;
+            Invalidate();
+        }
+
+        // ------------------------------------------------------------ kept time
+
+        public List<long[]> KeptRanges()
+        {
+            var kept = new List<long[]>();
+            long at = start;
+            foreach (long[] c in cuts)
+            {
+                if (c[1] <= at) continue;
+                if (c[0] >= end) break;
+                if (c[0] > at) kept.Add(new[] { at, c[0] });
+                at = Math.Max(at, c[1]);
+            }
+            if (at < end) kept.Add(new[] { at, end });
+            return kept;
+        }
+
+        public long KeptLength
+        {
+            get
+            {
+                long n = 0;
+                foreach (long[] r in KeptRanges()) n += r[1] - r[0];
+                return n;
+            }
+        }
+
+        // How far into the kept frames frame t is (a cut-out frame counts as the next kept one).
+        public long KeptOffset(long t)
+        {
+            long offset = 0;
+            foreach (long[] r in KeptRanges())
+            {
+                if (t < r[0]) return offset;
+                if (t < r[1]) return offset + t - r[0];
+                offset += r[1] - r[0];
+            }
+            return offset;
+        }
+
+        public long PositionAtKeptOffset(long offset)
+        {
+            List<long[]> kept = KeptRanges();
+            foreach (long[] r in kept)
+            {
+                if (offset < r[1] - r[0]) return r[0] + offset;
+                offset -= r[1] - r[0];
+            }
+            return kept.Count > 0 ? kept[kept.Count - 1][1] - 1 : start;
+        }
+
+        // ------------------------------------------------------------ drawing
 
         Rectangle Track
         {
@@ -410,6 +675,8 @@ namespace SpeccyCapture
             return (long)Math.Round((double)(x - r.Left) * total / r.Width);
         }
 
+        float CutEdgeWidth { get { return 5 * dpi; } }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -417,15 +684,30 @@ namespace SpeccyCapture
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Parent != null ? Parent.BackColor : SystemColors.Control);
             Rectangle r = Track;
-
             Theme t = Theme.Current;
+
+            // Grey = left out, blue = kept. Cuts are also hatched so they stand out from the trimmed ends.
             using (var trackBrush = new SolidBrush(t.TrackBack)) g.FillRectangle(trackBrush, r);
-            float xs = X(start), xe = X(end);
-            using (var keepBrush = new SolidBrush(t.TrackKept)) g.FillRectangle(keepBrush, xs, r.Top, xe - xs, r.Height);
+            using (var keepBrush = new SolidBrush(t.TrackKept))
+                foreach (long[] k in KeptRanges()) g.FillRectangle(keepBrush, X(k[0]), r.Top, X(k[1]) - X(k[0]), r.Height);
+            using (var hatch = new HatchBrush(HatchStyle.WideDownwardDiagonal, Color.FromArgb(90, t.TrackTicks), Color.Transparent))
+                foreach (long[] c in cuts) g.FillRectangle(hatch, X(c[0]), r.Top, X(c[1]) - X(c[0]), r.Height);
+
+            // A cut being marked: from the mark to the playhead.
+            if (mark >= 0)
+            {
+                long a = Math.Min(mark, position), b = Math.Max(mark, position) + 1;
+                using (var pending = new SolidBrush(Color.FromArgb(80, t.Playhead))) g.FillRectangle(pending, X(a), r.Top, Math.Max(2 * dpi, X(b) - X(a)), r.Height);
+                using (var pen = new Pen(t.Playhead, 1.5f * dpi) { DashStyle = DashStyle.Dash }) g.DrawLine(pen, X(mark), r.Top - 3 * dpi, X(mark), r.Bottom + 3 * dpi);
+            }
+
+            // Where a paused recording carried on: a dotted line across the track.
+            using (var joinPen = new Pen(Color.FromArgb(170, t.Text), 1f * dpi) { DashStyle = DashStyle.Dot })
+                foreach (long j in joins) g.DrawLine(joinPen, X(j), r.Top, X(j), r.Bottom);
 
             // Second ticks along the bottom, spaced so they don't crowd.
             double seconds = total / 50.0;
-            int stepSec = seconds <= 10 ? 1 : seconds <= 30 ? 2 : seconds <= 60 ? 5 : seconds <= 180 ? 10 : 30;
+            int stepSec = seconds <= 10 ? 1 : seconds <= 30 ? 2 : seconds <= 60 ? 5 : seconds <= 180 ? 10 : seconds <= 600 ? 30 : 60;
             using (var tickPen = new Pen(t.TrackTicks))
             using (var tickFont = new Font("Segoe UI", 7F))
             using (var tickBrush = new SolidBrush(t.TrackTicks))
@@ -438,8 +720,13 @@ namespace SpeccyCapture
                 }
             }
 
-            DrawHandle(g, xs, r, true, selected == TrimPart.Start);
-            DrawHandle(g, xe, r, false, selected == TrimPart.End);
+            for (int i = 0; i < cuts.Count; i++)
+            {
+                DrawCutEdge(g, X(cuts[i][0]), r, true, selected == TrimPart.CutStart && selectedCut == i);
+                DrawCutEdge(g, X(cuts[i][1]), r, false, selected == TrimPart.CutEnd && selectedCut == i);
+            }
+            DrawHandle(g, X(start), r, true, selected == TrimPart.Start);
+            DrawHandle(g, X(end), r, false, selected == TrimPart.End);
 
             // Playhead
             float xp = X(position) + Math.Max(1f, (X(position + 1) - X(position)) / 2);
@@ -458,16 +745,30 @@ namespace SpeccyCapture
                 float cx = rect.X + rect.Width / 2;
                 g.DrawLine(pen, cx, rect.Top + rect.Height * 0.3f, cx, rect.Bottom - rect.Height * 0.3f);
             }
-            if (isSelected)
-            {
-                // Outline to show that the arrow keys move this handle.
-                using (var pen = new Pen(Theme.Current.Text, 2 * dpi))
-                    g.DrawRectangle(pen, rect.X - 2.5f * dpi, rect.Y - 2.5f * dpi, rect.Width + 5 * dpi, rect.Height + 5 * dpi);
-            }
+            if (isSelected) DrawSelection(g, rect);
         }
 
-        DragMode HitTest(int x)
+        // Cut edges sit just inside the cut, a little thinner than the start/end handles.
+        void DrawCutEdge(Graphics g, float x, Rectangle r, bool isCutStart, bool isSelected)
         {
+            float w = CutEdgeWidth;
+            var rect = new RectangleF(isCutStart ? x : x - w, r.Top - 1 * dpi, w, r.Height + 2 * dpi);
+            using (var brush = new SolidBrush(Color.FromArgb(220, Theme.Current.Handle))) g.FillRectangle(brush, rect);
+            if (isSelected) DrawSelection(g, rect);
+        }
+
+        void DrawSelection(Graphics g, RectangleF rect)
+        {
+            // Outline to show that the arrow keys move this.
+            using (var pen = new Pen(Theme.Current.Text, 2 * dpi))
+                g.DrawRectangle(pen, rect.X - 2.5f * dpi, rect.Y - 2.5f * dpi, rect.Width + 5 * dpi, rect.Height + 5 * dpi);
+        }
+
+        // ------------------------------------------------------------ mouse
+
+        DragMode HitTest(int x, out int cut)
+        {
+            cut = -1;
             float xs = X(start), xe = X(end);
             float grab = 9 * dpi;
             bool nearStart = Math.Abs(x - (xs - 3 * dpi)) <= grab;
@@ -475,6 +776,19 @@ namespace SpeccyCapture
             if (nearStart && nearEnd) return x < (xs + xe) / 2 ? DragMode.Start : DragMode.End;
             if (nearStart) return DragMode.Start;
             if (nearEnd) return DragMode.End;
+
+            float edgeGrab = 6 * dpi, half = CutEdgeWidth / 2;
+            for (int i = 0; i < cuts.Count; i++)
+            {
+                float xa = X(cuts[i][0]) + half, xb = X(cuts[i][1]) - half;
+                bool nearA = Math.Abs(x - xa) <= edgeGrab, nearB = Math.Abs(x - xb) <= edgeGrab;
+                if (nearA || nearB)
+                {
+                    cut = i;
+                    if (nearA && nearB) return x < (xa + xb) / 2 ? DragMode.CutStart : DragMode.CutEnd;
+                    return nearA ? DragMode.CutStart : DragMode.CutEnd;
+                }
+            }
             return DragMode.Playhead;
         }
 
@@ -483,21 +797,38 @@ namespace SpeccyCapture
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
             Focus();
-            drag = HitTest(e.X);
-            // Grabbing a handle selects it for the arrow keys. It only moves once the mouse
-            // does, so a plain click doesn't nudge it off the frame you chose.
-            if (drag == DragMode.Start) { selected = TrimPart.Start; grabOffset = X(start) - e.X; position = start; }
-            else if (drag == DragMode.End) { selected = TrimPart.End; grabOffset = X(end) - e.X; position = end - 1; }
+            drag = HitTest(e.X, out dragCut);
+            // Grabbing a handle or cut edge selects it for the arrow keys. It only moves once the
+            // mouse does, so a plain click doesn't nudge it off the frame you chose.
+            if (drag == DragMode.Start) { Select(TrimPart.Start, 0); grabOffset = X(start) - e.X; }
+            else if (drag == DragMode.End) { Select(TrimPart.End, 0); grabOffset = X(end) - e.X; }
+            else if (drag == DragMode.CutStart) { Select(TrimPart.CutStart, dragCut); grabOffset = X(cuts[dragCut][0]) - e.X; }
+            else if (drag == DragMode.CutEnd) { Select(TrimPart.CutEnd, dragCut); grabOffset = X(cuts[dragCut][1]) - e.X; }
             else { selected = TrimPart.Playhead; grabOffset = 0; ApplyDrag(e.X); }
             Invalidate();
             if (drag != DragMode.Playhead && Changed != null) Changed(this, EventArgs.Empty);
         }
 
+        // Double-clicking a cut restores it.
+        protected override void OnMouseDoubleClick(MouseEventArgs e)
+        {
+            base.OnMouseDoubleClick(e);
+            int ignored;
+            if (e.Button != MouseButtons.Left || HitTest(e.X, out ignored) != DragMode.Playhead) return;
+            int i = CutAt(FrameAt(e.X));
+            if (i < 0) return;
+            cuts.RemoveAt(i);
+            selected = TrimPart.Playhead;
+            Invalidate();
+            if (Changed != null) Changed(this, EventArgs.Empty);
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            int ignored;
             if (drag != DragMode.None) ApplyDrag(e.X);
-            else Cursor = HitTest(e.X) == DragMode.Playhead ? Cursors.Hand : Cursors.SizeWE;
+            else Cursor = HitTest(e.X, out ignored) == DragMode.Playhead ? Cursors.Hand : Cursors.SizeWE;
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -511,6 +842,8 @@ namespace SpeccyCapture
             long f = FrameAt((int)Math.Round(x + grabOffset));
             if (drag == DragMode.Start) Start = f;
             else if (drag == DragMode.End) End = f;
+            else if (drag == DragMode.CutStart) SetCutStart(dragCut, f);
+            else if (drag == DragMode.CutEnd) SetCutEnd(dragCut, f);
             else if (drag == DragMode.Playhead) Position = f;
             if (Changed != null) Changed(this, EventArgs.Empty);
         }
