@@ -68,6 +68,39 @@ namespace SpeccyCapture
         [DllImport("user32.dll")]
         public static extern bool IsWindowVisible(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct WINDOWPLACEMENT
+        {
+            public int length, flags, showCmd, minX, minY, maxX, maxY;
+            public int left, top, right, bottom; // when neither minimised nor maximised
+        }
+
+        [DllImport("user32.dll")]
+        static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT placement);
+
+        [DllImport("user32.dll")]
+        static extern bool SetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT placement);
+
+        // Sets where a minimised window goes when it's opened, and leaves it minimised.
+        public static void SetPlacementWhenOpened(IntPtr hWnd, System.Drawing.Rectangle bounds, bool maximized)
+        {
+            const int SW_SHOWMINNOACTIVE = 7, WPF_RESTORETOMAXIMIZED = 2;
+            var p = new WINDOWPLACEMENT();
+            p.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+            if (!GetWindowPlacement(hWnd, ref p)) return;
+            // These positions count from the corner of the main screen's working area, which isn't
+            // the corner of the screen if the taskbar is at the top or left.
+            System.Drawing.Rectangle screen = System.Windows.Forms.Screen.PrimaryScreen.Bounds, work = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+            bounds.Offset(screen.X - work.X, screen.Y - work.Y);
+            p.left = bounds.Left; p.top = bounds.Top; p.right = bounds.Right; p.bottom = bounds.Bottom;
+            p.showCmd = SW_SHOWMINNOACTIVE;
+            p.flags = maximized ? WPF_RESTORETOMAXIMIZED : 0;
+            SetWindowPlacement(hWnd, ref p);
+        }
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
 

@@ -54,6 +54,7 @@ namespace SpeccyCapture
         FieldBox emuPathBox, saveFolderBox;
         TableLayoutPanel settingsGrid, rootPanel;
         bool resizable; // true once the preview follows the window size
+        bool notOpenedYet; // started minimised (a shortcut can ask for that), and still is
         readonly List<Button> rowButtons = new List<Button>();
         ComboBox emulatorBox;
         Label emulatorHint;
@@ -940,10 +941,17 @@ namespace SpeccyCapture
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
+            notOpenedYet = Native.IsIconic(Handle);
             SizePreview(); // the first layout pass can shrink it, so set it once the window exists
             // Drop-downs only reach their real height once their window exists, so centre the rows again.
             AlignSettingsRows();
             MakeResizable();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (notOpenedYet && resizable && !Native.IsIconic(Handle)) notOpenedYet = false;
         }
 
         // Switches from "window fits its contents" to "preview fills whatever space the window
@@ -951,7 +959,9 @@ namespace SpeccyCapture
         void MakeResizable()
         {
             float dpi = CurrentAutoScaleDimensions.Width / 96f;
-            Size client = ClientSize; // contents with the preview at 2x: the default size
+            // Contents with the preview at 2x: the default size. Not ClientSize, which is nothing if the
+            // window was started minimised, and the whole screen if it was started maximised.
+            Size client = rootPanel.GetPreferredSize(Size.Empty) + new Size(rootPanel.Margin.Right, rootPanel.Margin.Bottom);
 
             // Smallest: the preview at 1x, and wide enough for the settings at their widest.
             string hint = sizeHint.Text, warning = hotkeyWarning.Text, pauseNote = pauseWarning.Text;
@@ -1001,43 +1011,50 @@ namespace SpeccyCapture
             ResumeLayout(true);
             resizable = true;
 
-            RestoreWindowPlacement();
+            RestoreWindowPlacement(SizeFromClientSize(client));
         }
 
-        void RestoreWindowPlacement()
+        void RestoreWindowPlacement(Size defaultSize)
         {
-            Rectangle saved = new Rectangle(settings.WindowX, settings.WindowY, settings.WindowWidth, settings.WindowHeight);
-            if (saved.Width > 0)
+            Rectangle place;
+            bool maximized = false;
+            if (settings.WindowWidth > 0)
             {
-                Size = new Size(Math.Max(MinimumSize.Width, saved.Width), Math.Max(MinimumSize.Height, saved.Height));
+                place = new Rectangle(settings.WindowX, settings.WindowY,
+                                      Math.Max(MinimumSize.Width, settings.WindowWidth), Math.Max(MinimumSize.Height, settings.WindowHeight));
                 // Only go back to the old position if the title bar would still be on a screen
                 // (a monitor may have been unplugged since).
-                var titleBar = new Rectangle(saved.X + 40, saved.Y, Math.Max(1, Width - 80), 30);
+                var titleBar = new Rectangle(place.X + 40, place.Y, Math.Max(1, place.Width - 80), 30);
                 bool onScreen = false;
                 foreach (Screen s in Screen.AllScreens)
                     if (s.WorkingArea.IntersectsWith(titleBar)) onScreen = true;
-                if (onScreen) Location = saved.Location;
-                else CenterOn(Screen.PrimaryScreen.WorkingArea);
-                if (settings.WindowMaximized) WindowState = FormWindowState.Maximized;
-                return;
+                if (!onScreen) place.Location = CentredOn(Screen.PrimaryScreen.WorkingArea, place.Size);
+                maximized = settings.WindowMaximized;
+            }
+            else
+            {
+                // First run: the default size, made smaller if the screen isn't big enough.
+                Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
+                place = new Rectangle(0, 0, Math.Max(MinimumSize.Width, Math.Min(defaultSize.Width, work.Width)),
+                                      Math.Max(MinimumSize.Height, Math.Min(defaultSize.Height, work.Height)));
+                place.Location = CentredOn(work, place.Size);
             }
 
-            // First run: the default size, made smaller if the screen isn't big enough.
-            Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
-            Size = new Size(Math.Max(MinimumSize.Width, Math.Min(Width, work.Width)),
-                            Math.Max(MinimumSize.Height, Math.Min(Height, work.Height)));
-            CenterOn(work);
+            Bounds = place;
+            // While it's minimised, Windows has to be told where the window goes when it's opened.
+            if (notOpenedYet) Native.SetPlacementWhenOpened(Handle, place, maximized);
+            else if (maximized) WindowState = FormWindowState.Maximized;
         }
 
-        void CenterOn(Rectangle area)
+        static Point CentredOn(Rectangle area, Size size)
         {
-            Location = new Point(area.Left + Math.Max(0, (area.Width - Width) / 2),
-                                 area.Top + Math.Max(0, (area.Height - Height) / 2));
+            return new Point(area.Left + Math.Max(0, (area.Width - size.Width) / 2),
+                             area.Top + Math.Max(0, (area.Height - size.Height) / 2));
         }
 
         void RememberWindowPlacement()
         {
-            if (!resizable) return;
+            if (!resizable || notOpenedYet) return; // never opened: keep what was saved before
             Rectangle b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             settings.WindowX = b.X;
             settings.WindowY = b.Y;
